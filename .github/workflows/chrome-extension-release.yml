@@ -1,0 +1,113 @@
+name: Chrome Extension — Build & Release
+
+on:
+  workflow_call:
+    inputs:
+      extension_name:
+        description: 'Display name e.g. "Profile Guardian"'
+        required: true
+        type: string
+      extension_dir:
+        description: 'Folder in the calling repo e.g. "profile-guardian"'
+        required: true
+        type: string
+      tag_prefix:
+        description: 'Git tag prefix e.g. "profile-guardian-v"'
+        required: true
+        type: string
+      bump:
+        description: 'Version bump: patch | minor | major'
+        required: false
+        type: string
+        default: patch
+      create_release:
+        description: 'Create a GitHub Release (set false for PRs)'
+        required: false
+        type: string
+        default: 'true'
+
+jobs:
+  build-and-release:
+    name: ${{ inputs.extension_name }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Resolve & bump version
+        id: version
+        run: |
+          TAG_PREFIX="${{ inputs.tag_prefix }}"
+          LATEST=$(git tag -l "${TAG_PREFIX}*" --sort=-version:refname | head -1)
+
+          if [[ -z "$LATEST" ]]; then
+            NEW="1.0.0"
+          else
+            CURRENT="${LATEST#${TAG_PREFIX}}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
+            case "${{ inputs.bump }}" in
+              major) MAJOR=$((MAJOR+1)); MINOR=0; PATCH=0 ;;
+              minor) MINOR=$((MINOR+1)); PATCH=0 ;;
+              *)     PATCH=$((PATCH+1)) ;;
+            esac
+            NEW="$MAJOR.$MINOR.$PATCH"
+          fi
+
+          echo "Previous: ${LATEST:-none}  →  New: $NEW"
+
+          node -e "
+            const fs = require('fs');
+            const m = JSON.parse(fs.readFileSync('${{ inputs.extension_dir }}/manifest.json', 'utf8'));
+            m.version = '$NEW';
+            fs.writeFileSync('${{ inputs.extension_dir }}/manifest.json', JSON.stringify(m, null, 2) + '\n');
+          "
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add ${{ inputs.extension_dir }}/manifest.json
+          git diff --staged --quiet || git commit -m "chore(${{ inputs.extension_dir }}): bump version to $NEW [skip ci]"
+          git push
+
+          echo "new=$NEW"              >> $GITHUB_OUTPUT
+          echo "tag=${TAG_PREFIX}$NEW" >> $GITHUB_OUTPUT
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.extension_dir }}
+        run: npm install
+
+      - name: Generate icons
+        working-directory: ${{ inputs.extension_dir }}
+        run: npm run icons
+
+      - name: Validate
+        working-directory: ${{ inputs.extension_dir }}
+        run: node scripts/build.js
+
+      - name: Package zip
+        working-directory: ${{ inputs.extension_dir }}
+        run: npm run zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.extension_dir }}-extension
+          path: ${{ inputs.extension_dir }}/dist/*.zip
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: inputs.create_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: "${{ inputs.extension_name }} v${{ steps.version.outputs.new }}"
+          files: ${{ inputs.extension_dir }}/dist/*.zip
+          generate_release_notes: true
