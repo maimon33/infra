@@ -111,3 +111,27 @@ jobs:
           name: "${{ inputs.extension_name }} v${{ steps.version.outputs.new }}"
           files: ${{ inputs.extension_dir }}/dist/*.zip
           generate_release_notes: true
+
+      - name: Update README release table
+        if: inputs.create_release == 'true'
+        run: |
+          NEW="${{ steps.version.outputs.new }}"
+          TAG="${{ steps.version.outputs.tag }}"
+          DIR="${{ inputs.extension_dir }}"
+          REPO="https://github.com/${{ github.repository }}"
+
+          # Replace the version and download link for this extension in the table row
+          sed -i "s|\\[$DIR\\](\\./[^)]*) | \\($DIR\\) | v[0-9]*\\.[0-9]*\\.[0-9]* | \\[[^]]*\\]([^)]*) ||[${DIR}](\./${DIR}) | v${NEW} | [${TAG}](${REPO}/releases/tag/${TAG}) |" README.md || true
+
+          # Simpler targeted replacement: update version and tag link on the line containing the extension dir
+          perl -i -pe "
+            if (m|\\[${DIR}\\]|) {
+              s|v[0-9]+\\.[0-9]+\\.[0-9]+|v${NEW}|g;
+              s|${DIR}-v[0-9]+\\.[0-9]+\\.[0-9]+|${TAG}|g;
+              s|/releases/tag/${DIR}-v[0-9]+\\.[0-9]+\\.[0-9]+|/releases/tag/${TAG}|g;
+            }
+          " README.md
+
+          git add README.md
+          git diff --staged --quiet || git commit -m "docs: update ${DIR} release link to v${NEW} [skip ci]"
+          git push
